@@ -16,9 +16,9 @@ ROW_WIDTH = layout.ROW_WIDTH  # chars available for key + dots + value (60 - '. 
 
 PALETTES = {
     'dark_mode.svg': dict(key='#ffa657', value='#a5d6ff', add='#3fb950', dele='#f85149',
-                          cc='#616e7f', bg='#161b22', fg='#c9d1d9'),
+                          cc='#616e7f', bg='#161b22', fg='#c9d1d9', art_panel=None),
     'light_mode.svg': dict(key='#953800', value='#0a3069', add='#1a7f37', dele='#cf222e',
-                           cc='#c2cfde', bg='#f6f8fa', fg='#24292f'),
+                           cc='#c2cfde', bg='#f6f8fa', fg='#24292f', art_panel='#161b22'),
 }
 
 DASH_LINE = '-———————————————————————————————————————————-—-'          # after 12-char user@host
@@ -102,8 +102,19 @@ def resample_art():
     return rows
 
 
-def ascii_block(fg):
-    out = [f'<text x="15" y="30" fill="{fg}" class="ascii" font-size="6px">']
+# The art's ramp assumes a dark background (dense glyphs = bright), so on a light card it prints
+# as a photo negative. Light mode therefore draws the portrait on its own dark panel, in the
+# dark palette's ink, rather than inverting the ramp (which turns faint edges into heavy outlines).
+ART_PANEL = '<rect x="8" y="8" width="374" height="494" rx="10" fill="{fill}"/>'
+
+
+def ascii_block(pal):
+    out = []
+    fg = pal['fg']
+    if pal['art_panel']:
+        out.append(ART_PANEL.format(fill=pal['art_panel']))
+        fg = PALETTES['dark_mode.svg']['fg']
+    out.append(f'<text x="15" y="30" fill="{fg}" class="ascii" font-size="6px">')
     y = 30.0
     for line in resample_art():
         out.append(f'<tspan x="15" y="{y:g}">{html.escape(line)}</tspan>')
@@ -115,14 +126,14 @@ def ascii_block(fg):
 def right_panel():
     r = ['<text x="390" y="30">']
     r.append(f'<tspan x="390" y="30">haider@akbar</tspan> {DASH_LINE}')
-    r.append(row(50, ['OS'], 'Windows 11, Android 17, Ubuntu'))
-    r.append(row(70, ['Host'], 'Nysonian Inc. & FRACK Tech.'))
+    r.append(row(50, ['OS'], 'Windows 11, iOS 27, Ubuntu'))
+    r.append(row(70, ['Deployed'], 'Nysonian Inc.'))
     r.append(row(90, ['Kernel'], 'AI Automation Engineer'))
-    r.append(row(110, ['IDE'], 'Cursor, Claude Code'))
+    r.append(row(110, ['Toolchain'], 'Cursor, Claude Code'))
     r.append(blank(130))
-    r.append(row(150, ['Languages', 'Programming'], 'Python, TypeScript, SQL'))
-    r.append(row(170, ['Languages', 'Computer'], 'HTML, CSS, JSON, YAML'))
-    r.append(row(190, ['Languages', 'Real'], 'English, Urdu, German'))
+    r.append(row(150, ['Languages', 'Written'], 'Python, Node.js, Go'))
+    r.append(row(170, ['Languages', 'Shipped'], 'Next.js, NestJS, FastAPI'))
+    r.append(row(190, ['Languages', 'Spoken'], 'English, Urdu, German'))
     r.append(blank(210))
     r.append(row(230, ['Hobbies', 'Software'], 'AI Agents, Workflow Automation'))
     r.append(row(250, ['Hobbies', 'Hardware'], 'Football, F1, Chess'))
@@ -166,7 +177,7 @@ text, tspan {{white-space: pre;}}
 
 panel = right_panel().split('\n', 1)[1]  # drop the opening <text>; template supplies it
 for fname, pal in PALETTES.items():
-    svg = TEMPLATE.format(art=ascii_block(pal['fg']), panel=panel, **pal)
+    svg = TEMPLATE.format(art=ascii_block(pal), panel=panel, **pal)
     with open(f'{REPO}/{fname}', 'w', encoding='utf-8', newline='\n') as f:
         f.write(svg)
     print(f'wrote {fname} ({len(svg)} bytes)')
