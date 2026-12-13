@@ -4,7 +4,9 @@ on:
     branches:
       - main
   schedule:
-    - cron: "0 4 * * *"
+    # Off the hour on purpose: GitHub delays (and can drop) scheduled runs at :00, when
+    # load peaks. Runs have been starting ~15h late at "0 4".
+    - cron: "17 4 * * *"
   workflow_dispatch:
 permissions:
   contents: write        # only the commit-back needs write; deny everything else
@@ -18,6 +20,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The tip of main, not the commit that triggered the run. A re-run replays its
+          # original commit, so without this it runs stale code against stale SVGs and its
+          # push is rejected because main has moved on.
+          ref: main
           fetch-depth: 1
       - name: Get Python 3.12
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -42,17 +48,34 @@ jobs:
         # check runs before the SVGs are touched, so a failed run commits the previous
         # values rather than a half-written card.
         if: always()
+        env:
+          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+          USER_NAME: ${{ secrets.USER_NAME }}
+          CACHE_REPO: muhammadhaider02/readme-stats-cache
         run: |-
-          # Allowlist, not "git add ." : this repo is public, so anything the build
-          # happens to leave in the tree would be published. Never widen this, and
-          # never add `git diff --cached` here -- it would print staged content to
-          # the world-readable log.
-          git add -- dark_mode.svg light_mode.svg
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global user.name "README-Bot"
-          # --allow-empty so the daily run always lands a commit. The card used to carry a
-          # value that changed every single day, which meant there was always a diff to
-          # commit; without it, a day with no new commits, stars or followers would produce
-          # no commit at all and break the daily cadence.
-          git commit --allow-empty -m "docs: update README stats" -m "Co-authored-by: Haider Akbar <muhammadhaiderakbar@gmail.com>"
-          git push
+          commit() {
+            # Allowlist, not "git add ." : this repo is public, so anything the build
+            # happens to leave in the tree would be published. Never widen this, and
+            # never add `git diff --cached` here -- it would print staged content to
+            # the world-readable log.
+            git add -- dark_mode.svg light_mode.svg
+            # --allow-empty so the daily run always lands a commit, even on a day with
+            # no new commits, stars or followers.
+            git commit --allow-empty -m "docs: update README stats" -m "Co-authored-by: Haider Akbar <muhammadhaiderakbar@gmail.com>"
+          }
+          commit
+          # main can still move while the build runs (a push lands mid-run). Rebasing
+          # our SVGs onto it could splice old and new layouts together, so instead start
+          # over from the new tip and rebuild the card there. The ledger merge never
+          # loses data, so the extra today.py run is safe and costs a few API calls.
+          for attempt in 1 2 3; do
+            git push && exit 0
+            echo "::warning::main moved during the build; rebuilding on the new tip (attempt $attempt)"
+            git fetch --depth=1 origin main
+            git reset --hard FETCH_HEAD
+            python today.py || echo "::warning::stats step failed; committing the previous values"
+            commit
+          done
+          exit 1
