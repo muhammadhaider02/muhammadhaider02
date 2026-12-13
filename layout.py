@@ -4,10 +4,8 @@ A row renders as '. ' + key + ':' + ' ' + dots + ' ' + value, exactly 60 chars w
 stats block splits that span into two columns joined by ' | ', so L + R == ROW_WIDTH and the
 '|' lands on column 35 of every stats row.
 
-These numbers live here because they used to exist twice: as literal dot runs written into
-generate_svg.py's stat rows, and as magic numbers (49, 23, 14, 7, 10, 15) passed to
-today.py's justify_format. Nothing kept the two in step, so any value that changed width
-moved the separators out of alignment and only the rendered SVG showed it.
+generate_svg.py lays the placeholders out from these numbers and today.py re-pads them
+with live values from the same numbers, so the two can never disagree.
 """
 
 ROW_WIDTH = 55  # key + dots + value; excludes '. ', ':' and the two spaces around the dots
@@ -22,9 +20,8 @@ def field_len(key, width, extra=0):
     """
     The `length` justify_format needs: the combined width of the dots run and the value.
 
-    `extra` is literal text that shares the column after the value -- the Repos column also
-    carries ' {Coded: NN}', so its dot count depends on how many digits Coded has. A static
-    length cannot express that, which is why the separators drifted before.
+    `extra` is the width of any literal text that shares the column after the value; it
+    comes out of the dots run.
     """
     return width - len(key) - 3 - extra
 
