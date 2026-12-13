@@ -7,11 +7,13 @@ import time
 import hashlib
 import base64
 import tempfile
+import re
 
-# Fine-grained personal access token with All Repositories access:
-# Account permissions: read:Followers, read:Starring, read:Watching
-# Repository permissions: read:Commit statuses, read:Contents, read:Issues, read:Metadata, read:Pull Requests
-# Issues and pull requests permissions not needed at the moment, but may be used in the future
+# Classic personal access token, scopes `repo read:org`.
+# An org that restricts classic PATs does not error: its repos simply drop out of every
+# query. The card stays right without that access: the ledger keeps those repos' commits
+# and lines, Contributed keeps counting them, and Contributions comes from the public
+# profile, which GitHub computes with full visibility (see public_year_total).
 HEADERS = {'authorization': 'token '+ os.environ['ACCESS_TOKEN']}
 USER_NAME = os.environ['USER_NAME'] # 'Andrew6rant'
 QUERY_COUNT = {'user_getter': 0, 'follower_getter': 0, 'graph_repos_stars': 0, 'recursive_loc': 0, 'graph_commits': 0, 'loc_query': 0}
@@ -41,10 +43,8 @@ def body_problem(request):
     (is_transient, summary).
 
     A 200 is not success. GitHub answers query timeouts and rate limits with 200 plus an
-    `errors` array, and can return a non-JSON error page with 200 -- the latter is what
-    killed the 2026-09-11 build. Every caller indexes straight into ['data'], so an
-    unchecked partial answer reads as a real one. That is how a dead token published
-    'Stars: 0' for a month instead of failing.
+    `errors` array, and can return a non-JSON error page with 200. Every caller indexes
+    straight into ['data'], so an unchecked partial answer would read as a real one.
 
     The summary carries only error `type` and `path`. Never `message`: it echoes query
     variables, i.e. private repo names, and this repo's Actions logs are world-readable.
@@ -110,14 +110,14 @@ def graph_commits(created_at, stored_years):
     total no matter how many years accumulate.
 
     Windows start at January 1st of the account's creation year rather than at createdAt:
-    this account has 13 contributions dated before its own creation timestamp, and the
-    profile page's year tabs span whole calendar years, so anchoring to createdAt reports a
-    smaller number than the profile a reader would compare against.
+    contributions can be dated before the account's creation timestamp, and the profile
+    page's year tabs span whole calendar years, so anchoring to createdAt would report a
+    smaller number than the profile a reader compares against.
 
     Each year is floored at its stored value. Closed years are effectively immutable, but the
     important case is the current one: `restrictedContributionsCount` only counts private
     contributions while the account shares them, and losing access to a private repo can
-    retract them. Without a floor the headline number would quietly shrink.
+    retract them. Without a floor the headline number would shrink.
     """
     query_count('graph_commits')
     years = list(range(int(created_at[:4]), datetime.datetime.now(datetime.timezone.utc).year + 1))
@@ -131,8 +131,27 @@ def graph_commits(created_at, stored_years):
     per_year = {}
     for year in years:
         live = int(user[f'y{year}']['contributionCalendar']['totalContributions'])
+        live = max(live, public_year_total(year) or 0)
         per_year[str(year)] = max(live, int(stored_years.get(str(year), 0)))
     return sum(per_year.values()), per_year
+
+
+def public_year_total(year):
+    """
+    The year's total as the public profile shows it, or None if it can't be read.
+
+    The API only counts contributions in repos the token can reach, so an org that blocks
+    the token hides all of them. The profile page is computed by GitHub itself and counts
+    them (as private contributions), so it is the number a reader compares the card against. It is scraped HTML, hence advisory only: any failure
+    returns None and the API figure stands. No token is sent; the page is public.
+    """
+    try:
+        page = requests.get(f'https://github.com/users/{USER_NAME}/contributions',
+                            params={'from': f'{year}-01-01', 'to': f'{year}-12-31'}, timeout=30)
+        match = re.search(r'([\d,]+)\s+contributions?\s+in\s+' + str(year), page.text) if page.ok else None
+        return int(match.group(1).replace(',', '')) if match else None
+    except requests.RequestException:
+        return None
 
 
 def graph_repos_stars(count_type, owner_affiliation, cursor=None):
@@ -170,8 +189,8 @@ def graph_repos_stars(count_type, owner_affiliation, cursor=None):
         # add the same number once per page.
         return repositories['totalCount']
     if count_type == 'stars':
-        # stars_counter only sees one page, and the query asks for 100 at a time, so past
-        # 100 repos the untotalled pages were silently dropped.
+        # stars_counter only sees one page of up to 100 repos; later pages are fetched and
+        # added here.
         total_stars = stars_counter(repositories['edges'])
         if repositories['pageInfo']['hasNextPage']:
             total_stars += graph_repos_stars('stars', owner_affiliation, repositories['pageInfo']['endCursor'])
@@ -217,8 +236,8 @@ def recursive_loc(owner, repo_name, data, cache_comment, addition_total=0, delet
         }
     }'''
     variables = {'repo_name': repo_name, 'owner': owner, 'cursor': cursor}
-    # This used to bypass simple_request purely so the cache could be flushed before
-    # raising; on_failure does that, so the retry and 200-body checks now apply here too.
+    # on_failure flushes the cache before simple_request raises, so a mid-walk failure keeps
+    # the repos already counted.
     save_progress = lambda: force_close_file(data, cache_comment)
     request = simple_request(recursive_loc.__name__, query, variables, on_failure=save_progress)
     try:
@@ -294,12 +313,10 @@ def loc_query(owner_affiliation, comment_size=0, force_cache=False, cursor=None,
     page = repositories['edges']
     nulls = sum(1 for edge in page if edge['node'] is None)
     if nulls:
-        # A null node means totalCount counts a repository the token cannot resolve. Skipping
-        # them is what let a mis-scoped token publish 'Stars: 0' and an undercounted LOC for a
-        # month. Raise before cache_builder writes anything, so a bad token fails the build
-        # instead of quietly shrinking the numbers.
-        # There is nothing to name it by -- the whole node is null, so it has no
-        # nameWithOwner to report. Count and position are all that exist.
+        # A null node means totalCount counts a repository the token cannot resolve. Raise
+        # before cache_builder writes anything, so a bad token fails the build instead of
+        # shrinking the numbers. The whole node is null, so there is no nameWithOwner to
+        # report; count and position are all that exist.
         raise Exception(f'loc_query(): {nulls} of {len(page)} repository nodes came back null '
                         f'after {len(edges)} resolved; the token cannot see some repositories', QUERY_COUNT)
     edges += page
@@ -326,12 +343,9 @@ def cache_builder(edges, comment_size, force_cache, loc_add=0, loc_del=0):
         with open(filename, 'w') as f:
             f.writelines(data)
 
-    # Only an explicit force_cache wipes the file now. Flushing whenever the repo *count*
-    # changed was safe when rows were read positionally, but it is the opposite of what the
-    # ledger needs: a repo the token can no longer see would be erased along with its
-    # commits and lines. Rows are keyed by hash (see below), so a changed repo set needs no
-    # flush -- new repos are appended and repos that disappear simply keep their last known
-    # values, which is exactly the durability the ledger exists to provide.
+    # Only an explicit force_cache wipes the file. Rows are keyed by hash (see below), so a
+    # changed repo set needs no flush: new repos are appended, and repos that disappear keep
+    # their last known values, which the ledger relies on.
     if force_cache:
         cached = False
         flush_cache(edges, filename, comment_size)
@@ -341,13 +355,9 @@ def cache_builder(edges, comment_size, force_cache, loc_add=0, loc_del=0):
     cache_comment = data[:comment_size] # save the comment block
     data = data[comment_size:] # remove those lines
 
-    # Index rows by repo hash rather than trusting row order. flush_cache only fires when
-    # the repo *count* changes, so deleting one repo and creating another leaves the rows
-    # skewed by one: every row after the deleted repo mismatched its edge, failed the hash
-    # check, and was then never updated and never reported. Keying by hash removes that
-    # silent-staleness class, and is a prerequisite for a name-keyed ledger -- pairing
-    # data[index] with edges[index] under a skew would record one repo's LOC and commits
-    # under another repo's name.
+    # Index rows by repo hash rather than row order, so adding or removing a repo can never
+    # pair one repo's row with another repo's edge and record its LOC and commits under the
+    # wrong name in the ledger.
     row_of = {}
     for i, line in enumerate(data):
         fields = line.split()
@@ -366,10 +376,8 @@ def cache_builder(edges, comment_size, force_cache, loc_add=0, loc_del=0):
             cached = False
         commit_count = data[index].split()[1]
 
-        # An empty repo has no defaultBranchRef. Check it explicitly: the old blanket
-        # `except TypeError` wrapped the recursive_loc call too, so any failure inside it
-        # (null repository, null commit author, a null node) was swallowed and the repo
-        # written as '0 0 0 0' -- zeroing both its commits and its lines of code.
+        # An empty repo has no defaultBranchRef; record it as zero instead of walking it.
+        # Any other failure inside recursive_loc propagates rather than zeroing the repo.
         branch = edge['node']['defaultBranchRef']
         if branch is None:
             data[index] = repo_hash + ' 0 0 0 0\n'
@@ -391,8 +399,7 @@ def cache_builder(edges, comment_size, force_cache, loc_add=0, loc_del=0):
 
 def flush_cache(edges, filename, comment_size):
     """
-    Wipes the cache file
-    This is called when the number of repositories changes or when the file is first created
+    Wipes the cache file, keeping the comment block. Only called on an explicit force_cache.
     """
     with open(filename, 'r') as f:
         data = []
@@ -487,11 +494,14 @@ def cache_seed(records, comment_size):
     """
     Writes the local hash-keyed cache file from the name-keyed ledger, so cache_builder,
     and force_close_file keep operating on a plain file exactly as before.
+
+    Deliberately does not register names in REPO_META: only cache_builder does, for repos
+    this run's query returned. That keeps cache_live_rows to repos actually seen, so an
+    unreachable repo keeps its stats and its real last_seen instead of being stamped today.
     """
     lines = ['This line is a comment block. Write whatever you want here.\n'] * comment_size
     for name, fields in records.items():
         repo_hash = hashlib.sha256(name.encode('utf-8')).hexdigest()
-        REPO_META[repo_hash] = (name, fields[4] == 'private', fields[5])
         lines.append(f'{repo_hash} {fields[0]} {fields[1]} {fields[2]} {fields[3]}\n')
     with open(CACHE_FILE, 'w') as f:
         f.writelines(lines)
@@ -551,9 +561,8 @@ def stars_counter(data):
     total_stars = 0
     for node in data:
         if node['node'] is None:
-            # This 'continue' used to be the bug: a token that could not resolve any repo
-            # made every node null, so the sum was 0 and looked like a real answer. 36 stars
-            # were reported as 0 for a month. Same guard as loc_query -- fail, don't skip.
+            # The token cannot resolve this repo. Fail rather than count it as 0 stars,
+            # the same guard as loc_query.
             raise Exception('stars_counter(): a repository node came back null; '
                             'the token cannot see some repositories', QUERY_COUNT)
         total_stars += node['node']['stargazers']['totalCount']
@@ -565,8 +574,7 @@ def svg_overwrite(filename, contributions_data, star_data, repo_data, contrib_da
     Parse SVG files and update elements with my contributions, stars, repositories, and
     lines written.
 
-    Every field takes its width from layout.py rather than the magic numbers this used to
-    carry, so the '|' separators stay on one column no matter how many digits a value grows
+    Every field takes its width from layout.py, so the '|' separators stay on one column no matter how many digits a value grows
     to. generate_svg.py lays the placeholders out from those same numbers.
     """
     # Entity resolution off: lxml's default would expand a DOCTYPE entity pointing at a local
@@ -591,10 +599,8 @@ def justify_format(root, element_id, new_text, length=0):
     length is the combined width of the dots run and the value; layout.field_len computes it
     from the column widths generate_svg.py laid the placeholders out with.
 
-    The span is always ' ' + dots + ' '. The old code emitted ''/' '/'. ' once just_len fell
-    to 2 or less -- two characters narrower than every other case -- so a column silently
-    shrank by two as soon as a value grew that large, dragging the '|' separators out of
-    line. Overflow raises rather than quietly misaligning.
+    The span is always ' ' + dots + ' ', so a field's width never depends on its value's
+    length. Overflow raises rather than misaligning the '|' separators.
     """
     if isinstance(new_text, int):
         new_text = f"{'{:,}'.format(new_text)}"
@@ -700,11 +706,16 @@ if __name__ == '__main__':
     formatter('contributions', contributions_time)
     # Persist immediately after the walk: the ledger is the only durable copy of the per-repo
     # figures and the per-year floors, and everything after this point can still fail.
-    (ledger, ledger_changed), ledger_time = perf_counter(ledger_sync, cache_live_rows(7), live_years)
+    # After loc_query, never before: only cache_builder registers names in REPO_META, so this
+    # is exactly the set of repos the token can see right now.
+    live = cache_live_rows(7)
+    (ledger, ledger_changed), ledger_time = perf_counter(ledger_sync, live, live_years)
     formatter('ledger (%d repos%s)' % (len(ledger), ', written' if ledger_changed else ''), ledger_time)
     star_data, star_time = perf_counter(graph_repos_stars, 'stars', ['OWNER'])
     repo_data, repo_time = perf_counter(graph_repos_stars, 'repos', ['OWNER'])
-    contrib_data, contrib_time = perf_counter(graph_repos_stars, 'repos', ['OWNER', 'COLLABORATOR', 'ORGANIZATION_MEMBER'])
+    # Repos visible now, plus repos gone from view (access lost, org left, repo deleted) that
+    # carry my commits. The ledger never shrinks, so this never drops for work actually done.
+    contrib_data = sum(1 for name, fields in ledger.items() if name in live or int(fields[1]) > 0) # fields[1] = my_commits
     follower_data, follower_time = perf_counter(follower_getter, USER_NAME)
 
     for index in range(len(total_loc)-1): total_loc[index] = '{:,}'.format(total_loc[index]) # format added, deleted, and total LOC
@@ -713,10 +724,9 @@ if __name__ == '__main__':
     svg_overwrite('light_mode.svg', contributions_data, star_data, repo_data, contrib_data, follower_data, total_loc[:-1])
 
     # move cursor to override 'Calculation times:' with 'Total function time:' and the total function time, then move cursor back
-    # Derived from the number of lines formatter() actually printed; the count used to be a
-    # hardcoded run of eight escapes that no longer matched what was on screen.
+    # Derived from the number of lines formatter() actually printed.
     total_time = (user_time + loc_time + contributions_time + ledger_time
-                  + star_time + repo_time + contrib_time + follower_time)
+                  + star_time + repo_time + follower_time)
     print('\033[F' * (FORMATTER_LINES + 1),
         '{:<21}'.format('Total function time:'), '{:>11}'.format('%.4f' % total_time),
         ' s ', '\033[E' * (FORMATTER_LINES + 1), sep='')

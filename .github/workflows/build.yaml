@@ -4,8 +4,8 @@ on:
     branches:
       - main
   schedule:
-    # Off the hour on purpose: GitHub delays (and can drop) scheduled runs at :00, when
-    # load peaks. Runs have been starting ~15h late at "0 4".
+    # Off the hour on purpose: GitHub delays, and can drop, scheduled runs at :00, when
+    # load peaks.
     - cron: "17 4 * * *"
   workflow_dispatch:
 permissions:
@@ -20,9 +20,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The tip of main, not the commit that triggered the run. A re-run replays its
-          # original commit, so without this it runs stale code against stale SVGs and its
-          # push is rejected because main has moved on.
+          # The tip of main, not the commit that triggered the run: a re-run replays its
+          # original commit, which would build stale code against stale SVGs and fail to
+          # push once main has moved on.
           ref: main
           fetch-depth: 1
       - name: Get Python 3.12
