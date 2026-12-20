@@ -126,7 +126,7 @@ def ascii_block(pal):
 def right_panel():
     r = ['<text x="390" y="30">']
     r.append(f'<tspan x="390" y="30">haider@akbar</tspan> {DASH_LINE}')
-    r.append(row(50, ['OS'], 'Windows 11, iOS 27, Ubuntu'))
+    r.append(row(50, ['OS'], 'Fedora 45, iOS 27, Windows 11'))
     r.append(row(70, ['Deployed'], 'Nysonian Inc.'))
     r.append(row(90, ['Kernel'], 'AI Automation Engineer'))
     r.append(row(110, ['Toolchain'], 'Cursor, Claude Code'))
